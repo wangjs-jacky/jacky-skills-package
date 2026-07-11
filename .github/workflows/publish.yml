@@ -32,6 +32,7 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       - uses: pnpm/action-setup@v6
         with:
@@ -76,9 +77,6 @@ jobs:
       - name: Publish to npm
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
         run: npm publish --registry=https://registry.npmjs.org/
-        env:
-          # npm Trusted Publishing 配置完成后，OIDC 会自动覆盖这个过渡凭据。
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Verify npm OIDC authentication without publishing
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
