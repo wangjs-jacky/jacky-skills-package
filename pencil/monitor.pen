@@ -2486,18 +2486,6 @@
                           "type": "frame",
                           "id": "LpHOh",
                           "name": "phCountBg",
-                          "fill": {
-                            "colors": [
-                              {
-                                "color": "$accent-green",
-                                "position": 0
-                              },
-                              {
-                                "color": "$accent-blue",
-                                "position": 1
-                              }
-                            ]
-                          },
                           "cornerRadius": 6,
                           "padding": [
                             4,

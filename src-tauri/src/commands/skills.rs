@@ -460,6 +460,12 @@ fn env_definitions(home: &Path) -> Vec<EnvironmentInfo> {
             project_paths: vec![".agents/skills".to_string()],
         },
         EnvironmentInfo {
+            name: "hermes".to_string(),
+            label: "Hermes Agent".to_string(),
+            global_path: home.join(".hermes/skills").to_string_lossy().to_string(),
+            project_paths: vec![".hermes/skills".to_string()],
+        },
+        EnvironmentInfo {
             name: "replit".to_string(),
             label: "Replit".to_string(),
             global_path: home.join(".config/agents/skills").to_string_lossy().to_string(),

@@ -124,7 +124,9 @@ pnpm typecheck
 
 ## 版本号管理
 
-**升级版本时，必须同步修改以下 3 个文件中的 version 字段：**
+### Tauri App 版本
+
+**升级桌面 App 版本时，必须同步修改以下 3 个文件中的 version 字段：**
 
 | 文件 | 读取方式 | 作用 |
 |------|---------|------|
@@ -134,6 +136,10 @@ pnpm typecheck
 
 > **遗漏任何一个都会导致版本号不一致**。历史教训：bump 到 0.4.0 时漏改 Cargo.toml，导致 Sidebar 显示 0.4.0 而 Settings 显示 0.3.3，且错误地触发更新提示。
 
+### CLI 版本
+
+CLI npm 包版本只修改 `packages/cli/package.json`。`packages/cli/src/index.ts` 已改为从 package.json 读取版本号，禁止再写死 `const VERSION = 'x.y.z'`。
+
 ## 发布
 
 | 包 | 标签格式 | 产物 |
@@ -142,12 +148,19 @@ pnpm typecheck
 | 扩展 (VSIX) | `focus-terminal-v*` | `focus-terminal-*.vsix` |
 
 ```bash
-# CLI 发布
-cd packages/cli && npm publish
+# CLI 发布：不要本机 npm publish
+# 1. 修改 packages/cli/package.json version
+# 2. 提交并推送
+# 3. 创建并推送匹配版本的 tag，例如 v0.4.4
+# GitHub Actions 会测试、构建并发布到 npm
+git tag v0.4.4
+git push origin main v0.4.4
 
 # 扩展发布（推 tag 触发 CI）
 git tag focus-terminal-v0.1.0 && git push origin focus-terminal-v0.1.0
 ```
+
+CLI 发布 workflow 使用 npm Trusted Publishing / OIDC。2026-07-12 已验证发布流程可产出 `@wangjs-jacky/j-skills@0.4.4`，后续不需要本机 `npm login`、不需要长期 `NPM_TOKEN`，也不要手动执行 `npm publish`。
 
 ## Monitor 集成架构
 
@@ -333,3 +346,18 @@ pencil/
 - [Tauri Sidecar 文档](https://tauri.app/v1/guides/building/sidecar/)
 - [Node.js SEA 文档](https://nodejs.org/api/single-executable-applications.html)
 - [项目 README](./README.md)
+
+<!-- ob-index:start -->
+## Obsidian 知识库
+
+> 索引路径：`$OBSIDIAN_REPO/wiki/projects/jacky-skills-package/index.md`
+> 渐进式加载：先读本概览，需要详情时读取索引文件，再读取具体文章。
+
+| 文件 | 主题 | 何时读取 |
+|------|------|----------|
+| npm-trusted-publishing.md | j-skills npm OIDC 无 token 发布与验证指南 | 配置或排查 CLI npm 自动发布时 |
+| Tauri应用自动更新机制设计.md | tauri App 自动更新机制 | 回顾桌面应用更新方案时 |
+| 如何实现从外部跳转到IDE指定终端Tab.md | Monitor 终端跳转实现指南 | 调试终端定位与多窗口广播时 |
+| ob-project-log自动沉淀改进方案.md | ob-project-log 自动沉淀改进 | 调整项目知识沉淀机制时 |
+| 如何排查Monitor面板卡顿性能问题.md | Monitor 面板性能瓶颈分析 | 排查 Monitor 页面性能时 |
+<!-- ob-index:end -->
