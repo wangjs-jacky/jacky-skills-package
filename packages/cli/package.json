@@ -4,7 +4,7 @@
   "description": "CLI tool for managing Agent Skills - link, install, and manage skills across 35+ coding agent environments",
   "type": "module",
   "bin": {
-    "j-skills": "./bin/j-skills.js"
+    "j-skills": "bin/j-skills.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -13,7 +13,8 @@
     "bin"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "build": "tsup",
