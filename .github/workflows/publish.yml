@@ -1,4 +1,4 @@
-name: Publish to npm
+name: Publish j-skills to npm
 
 on:
   push:
@@ -8,42 +8,93 @@ on:
     inputs:
       dry_run:
         description: 'Dry run (不实际发布)'
-        required: false
-        default: 'false'
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: npm-publish-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     defaults:
       run:
         working-directory: packages/cli
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
         with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
+          node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: pnpm
+          package-manager-cache: false
 
-      - run: pnpm install
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.11.0
 
-      - run: pnpm build
+      - name: Install a Trusted Publishing compatible npm
+        run: npm install --global npm@11.18.0
+
+      - name: Install CLI dependencies
+        run: pnpm install --ignore-workspace --frozen-lockfile
+
+      - name: Verify release tag matches package version
+        if: ${{ github.event_name == 'push' }}
+        shell: bash
+        run: |
+          package_version="$(node --print "require('./package.json').version")"
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [[ "$tag_version" != "$package_version" ]]; then
+            echo "Tag version $tag_version does not match package version $package_version" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: pnpm test
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Verify CLI version
+        shell: bash
+        run: |
+          package_version="$(node --print "require('./package.json').version")"
+          cli_version="$(node ./bin/j-skills.js --version)"
+          if [[ "$cli_version" != "j-skills/$package_version "* ]]; then
+            echo "CLI version $cli_version does not match package version $package_version" >&2
+            exit 1
+          fi
 
       - name: Publish to npm
-        if: ${{ github.event.inputs.dry_run != 'true' }}
-        run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
+        run: npm publish --registry=https://registry.npmjs.org/
 
-      - name: Dry run publish
-        if: ${{ github.event.inputs.dry_run == 'true' }}
-        run: npm publish --dry-run
+      - name: Verify npm OIDC authentication without publishing
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        shell: bash
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # 测试时明确禁用长期 token，确保结果只能来自 OIDC。
+          NODE_AUTH_TOKEN: ''
+        run: |
+          test_version="0.0.0-oidc-test.${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          npm pkg set version="$test_version"
+          npm publish \
+            --dry-run \
+            --ignore-scripts \
+            --tag oidc-test \
+            --registry=https://registry.npmjs.org/ \
+            --loglevel=verbose \
+            2>&1 | tee "$RUNNER_TEMP/npm-oidc-test.log"
+          if ! grep -Eq 'oidc.*Successfully retrieved and set token' "$RUNNER_TEMP/npm-oidc-test.log"; then
+            echo 'npm 没有成功交换 OIDC 发布凭据' >&2
+            exit 1
+          fi

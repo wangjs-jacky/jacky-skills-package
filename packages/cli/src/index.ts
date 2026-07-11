@@ -3,6 +3,7 @@
  * CLI tool for managing Claude Code Skills
  */
 import { cac } from 'cac'
+import { createRequire } from 'node:module'
 import { setVerboseMode, error, info } from './lib/log.js'
 import { initializeDefaultProfiles } from './lib/profiles.js'
 import { ensureGlobalDir } from './lib/paths.js'
@@ -17,8 +18,9 @@ import { registerProfileCommand } from './commands/profile.js'
 import { registerScanAgentsCommand } from './commands/scan-agents.js'
 import { registerAddCommand } from './commands/add.js'
 
-// 版本号
-const VERSION = '0.3.1'
+// package.json 是版本号的唯一来源，避免发布包与 CLI 自报版本不一致。
+const require = createRequire(import.meta.url)
+const { version: VERSION } = require('../package.json') as { version: string }
 
 // 创建 CLI 实例
 const cli = cac('j-skills')
