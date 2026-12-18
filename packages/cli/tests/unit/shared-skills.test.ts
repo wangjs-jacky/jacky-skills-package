@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
   rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -290,6 +290,31 @@ describe('safe uninstall', () => {
     link(source, codex)
     expect((await uninstall()).json.success).toBe(false)
     expect(realpathSync(codex)).toBe(source)
+  })
+
+  it('copies nested and hidden files and retains relative links in the new directory', async () => {
+    config('copy')
+    mkdirSync(join(source, 'assets'))
+    writeFileSync(join(source, 'assets', 'demo.txt'), 'copied asset')
+    writeFileSync(join(source, '.settings'), 'hidden')
+    symlinkSync(join('assets', 'demo.txt'), join(source, 'readme'), 'file')
+    const result = await install('claude-code')
+    expect(result.json.success, result.json.error).toBe(true)
+    expect(readFileSync(join(claude, 'SKILL.md'), 'utf8')).toBe('original')
+    expect(readFileSync(join(claude, '.settings'), 'utf8')).toBe('hidden')
+    expect(readlinkSync(join(claude, 'readme'))).toBe(join('assets', 'demo.txt'))
+    expect(readFileSync(join(claude, 'readme'), 'utf8')).toBe('copied asset')
+    expect((await uninstall()).json.skill.removedPaths).toEqual([claude])
+    expect(existsSync(join(source, 'assets', 'demo.txt'))).toBe(true)
+  })
+
+  it('never merges a copy into a destination created after the initial check', async () => {
+    const { copySkillDirectory } = await import('../../src/lib/installations')
+    skill(claude, 'untouched')
+    writeFileSync(join(source, 'extra'), 'new file')
+    expect(() => copySkillDirectory(source, claude)).toThrow(/EEXIST/)
+    expect(readFileSync(join(claude, 'SKILL.md'), 'utf8')).toBe('untouched')
+    expect(existsSync(join(claude, 'extra'))).toBe(false)
   })
 
   it('preserves an edited copy and its nested user files on reinstall and uninstall', async () => {

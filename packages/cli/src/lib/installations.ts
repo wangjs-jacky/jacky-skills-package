@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
+import { cpSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Installation, Registry } from './registry.js'
 
@@ -28,6 +28,18 @@ export function installScope(global: boolean, projectDir: string): string {
 
 export function validSkillName(name: string): boolean {
   return !!name && name !== '.' && name !== '..' && !/[/\\\0]/.test(name) && name !== '__proto__'
+}
+
+// Reserve the new directory atomically. Some Node versions apply
+// errorOnExist to the root as well, so only copy into absent children.
+export function copySkillDirectory(source: string, destination: string): void {
+  const children = readdirSync(source)
+  mkdirSync(destination)
+  for (const child of children) {
+    cpSync(join(source, child), join(destination, child), {
+      recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true,
+    })
+  }
 }
 
 // Detect replacements, edits and extra files without reading arbitrary file

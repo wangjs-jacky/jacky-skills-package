@@ -1,10 +1,13 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import {
   getDiscoveryPaths, getFirstExistingProjectPath, type InstallTarget,
 } from './environments.js'
 import { legacySkillsDir, manifestIncludesSkill, manifestSelectsChild, warnLegacySkills } from './antigravity.js'
-import { directoryKey, entryIdentity, installScope, realPath, unchanged, updateInstallations, validSkillName } from './installations.js'
+import {
+  copySkillDirectory, directoryKey, entryIdentity, installScope, realPath, unchanged,
+  updateInstallations, validSkillName,
+} from './installations.js'
 import { hasSkillFile } from './installed-skills.js'
 import { readRegistry, writeRegistry, type Installation, type RegistrySkill } from './registry.js'
 import { readSkillMetadata } from './skill-metadata.js'
@@ -131,11 +134,7 @@ export function installSkill(
         mkdirSync(dir, { recursive: true })
         if (realpathSync(dir) !== dir) throw new Error(`Directory changed during install: ${dir}`)
         if (link) symlinkSync(source, path, 'junction')
-        else {
-          // Reserve an empty leaf exclusively. Never merge into or replace an existing directory.
-          mkdirSync(path)
-          cpSync(source, path, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true })
-        }
+        else copySkillDirectory(source, path)
         plan.record = { name, path, scope, source, identity: entryIdentity(path), environments: [] }
       }
       if (plan.record) {

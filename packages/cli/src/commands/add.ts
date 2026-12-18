@@ -4,7 +4,7 @@
 import { cac } from 'cac'
 import * as p from '@clack/prompts'
 import { resolve, basename, join } from 'path'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, readdirSync, cpSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, readdirSync } from 'fs'
 import { createWriteStream } from 'fs'
 import { pipeline } from 'stream/promises'
 import { Readable } from 'stream'
@@ -19,7 +19,7 @@ import { setVerboseMode } from '../lib/log.js'
 import { isCancel } from '@clack/prompts'
 import { installToTargets } from './install.js'
 import { ensureGlobalDir, getGlobalDir } from '../lib/paths.js'
-import { realPath, validSkillName } from '../lib/installations.js'
+import { copySkillDirectory, realPath, validSkillName } from '../lib/installations.js'
 import { parseEnvironments, targetHelp } from '../lib/environments.js'
 
 // ==================== URL 解析 ====================
@@ -378,8 +378,7 @@ async function handleGitHubAdd(
       return
     }
     if (existing && !options?.force) throw new Error(`Skill already registered: ${installedSkillName}`)
-    mkdirSync(installedSkillPath)
-    cpSync(selectedDir, installedSkillPath, { recursive: true, force: false, errorOnExist: true })
+    copySkillDirectory(selectedDir, installedSkillPath)
 
     // 注册到 registry
     registerSkill({
