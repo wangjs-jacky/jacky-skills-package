@@ -4,6 +4,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'fs'
 import { join } from 'path'
 import { getGlobalDir } from './paths.js'
+import type { InstallTarget } from './environments.js'
 
 /**
  * 源文件夹记录
@@ -24,6 +25,7 @@ export interface RegistrySkill {
   source: 'linked' | 'global' | 'marketplace'
   sourceFolder?: string      // 来源文件夹路径
   installedEnvironments?: string[]
+  managedHooksPath?: string
   installedAt?: string
   version?: string
   category?: string          // 功能分类（如 browser-debug, testing）
@@ -35,7 +37,19 @@ export interface RegistrySkill {
 /**
  * 注册表结构
  */
+export interface Installation {
+  name: string
+  scope: string // "global" or the real project root
+  path: string // real parent + entry name, never the dereferenced skill link
+  source: string
+  identity: string
+  environments: InstallTarget[]
+}
+
 export interface Registry {
+  // Kept separately from source registrations: re-linking and scanning do
+  // not grant ownership of an existing installation or erase its receipt.
+  installations?: Installation[]
   version: string
   skills: Record<string, RegistrySkill>
   sourceFolders: SourceFolder[]  // 源文件夹列表
@@ -95,6 +109,8 @@ export function writeRegistry(registry: Registry): void {
 export function registerSkill(skill: RegistrySkill): void {
   const registry = readRegistry()
   registry.skills[skill.name] = {
+    installedEnvironments: registry.skills[skill.name]?.installedEnvironments,
+    managedHooksPath: registry.skills[skill.name]?.managedHooksPath,
     ...skill,
     installedAt: skill.installedAt || new Date().toISOString(),
   }

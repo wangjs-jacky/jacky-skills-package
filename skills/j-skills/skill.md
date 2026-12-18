@@ -26,7 +26,7 @@ Claude Code, Cursor, OpenCode, Cline, Continue, Codex, GitHub Copilot, Augment, 
 将本地 skill 目录链接到全局注册表，使用软链接实现热更新。
 
 ```bash
-# 链接当前目录（必须包含 skill.md）
+# 链接当前目录（必须包含 SKILL.md）
 j-skills link
 
 # 链接指定目录
@@ -67,20 +67,20 @@ j-skills install <skill-name> --env claude-code,cursor
 # 全局安装
 j-skills install <skill-name> --global --env claude-code,cursor
 
-# 交互式安装（会提示选择项目/全局与环境）
+# 交互式选择环境，默认作用域为当前项目
 j-skills install <skill-name>
 
 # JSON 输出
-j-skills install <skill-name> --json
+j-skills install <skill-name> --env codex --json
 ```
 
 ### uninstall - 卸载 skill
 
-从已安装的环境中移除 skill。不传 `--global` 则只卸当前项目，传 `--global` 则只卸全局；范围未明确时需先引导用户选择（同 install）。
+从已安装的环境中移除 skill。不传 `--global` 则只卸当前项目，传 `--global` 则只卸全局。先确认目标作用域。
 
 ```bash
 # 当前项目卸载
-j-skills uninstall <skill-name> --env claude-code,cursor
+j-skills uninstall <skill-name> --local
 
 # 全局卸载
 j-skills uninstall <skill-name> --global --yes
@@ -89,7 +89,7 @@ j-skills uninstall <skill-name> --global --yes
 j-skills uninstall <skill-name>
 
 # JSON 输出
-j-skills uninstall <skill-name> --json
+j-skills uninstall <skill-name> --local --yes --json
 ```
 
 ### list - 列出 skills
@@ -110,10 +110,10 @@ j-skills list --all
 j-skills list --search <keyword>
 
 # JSON 输出（LLM 友好）
-j-skills list --json
+j-skills list --all --json
 ```
 
-JSON 输出示例：
+`list --all --json` 输出节选
 ```json
 {
   "project": {
@@ -142,10 +142,7 @@ JSON 输出示例：
 
 ```bash
 # 查看配置
-j-skills config
-
-# JSON 输出
-j-skills config --json
+j-skills config:list
 ```
 
 ## 路径规范
@@ -154,17 +151,38 @@ j-skills 遵循 [Vercel Skills 规范](https://github.com/vercel-labs/skills#ava
 
 | Agent | 项目路径 | 全局路径 |
 |-------|---------|----------|
-| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
+| 共享目录（`shared`、`orca`） | `.agents/skills/` | `~/.agents/skills/` |
+| T3 Code（`t3code`） | 按 provider 选择，下文列出对应参数 | 同左 |
+| Codex（`codex`） | `.agents/skills/`，兼容 `.codex/skills/` | 共享目录和 `$CODEX_HOME/skills/`，后者默认是 `~/.codex/skills/` |
+| Claude Code（`claude-code`） | `.claude/skills/` | `~/.claude/skills/`，可由 `$CLAUDE_CONFIG_DIR/skills/` 覆盖 |
 | Cursor | `.cursor/skills/` | `~/.cursor/skills/` |
 | OpenCode | `.agents/skills/` | `~/.config/opencode/skills/` |
 | Cline | `.cline/skills/` | `~/.cline/skills/` |
+| Google Antigravity (`antigravity`) | `.agents/skills/` 优先，兼容 `.agent/skills/` | `~/.gemini/config/skills/` |
+| Gemini CLI (`gemini-cli`) | `.agents/skills/`，兼容 `.gemini/skills/` | 共享目录和 `~/.gemini/skills/` |
+
+### 多环境安装与卸载
+
+- T3 Code 按 provider 选 `t3code:codex`、`t3code:claude-code` 或 `t3code:antigravity`。`t3code` 简写固定指 Codex。T3 的 AGY 还会列出 `~/.gemini/antigravity-cli/skills/` 和项目 `.gemini/skills/`，这两处只用于兼容发现。
+- `orca`、`orca:codex`、`orca:gemini-cli` 对应 `shared`。Orca 的 Claude Code 和 AGY 按 `orca:claude-code`、`orca:antigravity` 安装。Claude 只在自身目录实际链接到共享根时才共用这一份。
+- 先用 `j-skills list --all --env codex,gemini-cli --json` 查找。`availableTo` 表示可能的读取方，`installedFor` 表示已记录的安装目标。用 `realPath` 和 `sameSourceAs` 核对同源链接，再从实际宿主确认加载。`scan-agents` 只注册外部来源。
+- 单选 Codex 或 Gemini CLI 时先复用共享入口，新增全局安装默认用专属目录。干净环境用 `j-skills install my-skill --global --env codex,gemini-cli` 只写一次共享目录。已有同名异源、断链或修改过的副本时保留原件。安装结果中的 `reused` 和 `managed` 分别表示复用了已有入口和有可核对的安装记录。
+- `--all-env` 对单个 skill 和 Profile 都展开全部原生环境。单独 `-y` 沿用 Claude Code、Cursor、OpenCode 和 Codex。
+- 用 `uninstall my-skill --global --env gemini-cli` 只移除该环境引用。共享目录的最后一份受管安装须明确加 `--include-shared`，`-y` 不会绕过保护。无路径记录、被改动或替换、仍作来源的条目都保留。卸载不会删除原始仓库、全局缓存或取消来源注册。
+
+### Google Antigravity（AGY）
+
+- App 与 `agy` CLI 共用的全局安装命令是 `j-skills install <skill-name> --global --env antigravity`。Gemini CLI 选 `--env gemini-cli`。只有 `agy` CLI 也读取该目录，不能据此推断 App 可见。参见 [Google 的技能发现规则](https://antigravity.google/docs/customization-discovery/)。
+- 先检查 `~/.gemini/config/skills.json` 是否已经引用来源。复制会产生独立路径，可能额外消耗定制内容预算。CLI 对 `copy` 检查直接声明的 `entries`、`include_only` 和 `exclude`，不展开 `inherits`。需要保持同一 realpath 并同步修改时，可用 `j-skills config:set installMethod symlink` 后再安装到空目标。已有副本不会自动转换。该设置持久生效，切回复制用 `j-skills config:set installMethod copy`。
+- 项目安装省略 `--global`。未指定安装方式时，AGY 项目默认复制实际目录。指向工作区外的软链接可能不被发现，用 `agy` 的 `/skills` 检查实际加载路径。
+- `j-skills list --global --json` 中的 `legacy: true` 表示旧目录 `~/.gemini/antigravity/skills/`。默认 `scan-agents` 也会提示，提示写入 stderr。普通卸载保留旧版。确认新安装来自独立来源并且已加载后，才使用 `j-skills uninstall <skill-name> --global --legacy-antigravity` 仅删除旧版。
 
 ## 工作流程
 
-1. **创建 Skill** - 创建包含 `skill.md` 的目录
+1. **创建 Skill** - 创建包含 `SKILL.md` 的目录
 2. **链接本地** - `j-skills link`
 3. **安装到环境** - `j-skills install <skill-name>`
-4. **热更新开发** - 修改本地文件，立即生效
+4. **更新** - 软链接同步源码修改，重复安装会复用已有副本。需要刷新受管副本时，先核对作用域并备份本地修改，再卸载并重新安装
 
 ## 软链接优势
 

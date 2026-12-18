@@ -2,7 +2,7 @@
  * 目标环境配置
  */
 import { homedir } from 'os'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { existsSync } from 'fs'
 
 /**
@@ -51,6 +51,22 @@ export type Environment =
   | 'hermes'
   | 'replit'
 
+// Hosts route to the provider's native directory. The shared root is also
+// selectable directly, but is not a separate native environment.
+export type InstallTarget = Environment | 'shared'
+export const sharedRoot = '.agents/skills/'
+const shared: EnvironmentConfig = {
+  name: 'shared',
+  label: 'Shared skills (Orca)',
+  globalPath: resolve(homedir(), sharedRoot),
+  projectPaths: [sharedRoot],
+  hint: 'Orca · Codex · Gemini CLI · .agents/skills',
+}
+
+export function claudeConfigDir(): string {
+  return process.env.CLAUDE_CONFIG_DIR ? resolve(process.env.CLAUDE_CONFIG_DIR) : join(homedir(), '.claude')
+}
+
 /**
  * 环境配置
  */
@@ -58,6 +74,8 @@ export interface EnvironmentConfig {
   name: string
   label: string
   globalPath: string
+  /** Discovery only. Never use as a new install target. */
+  legacyGlobalPath?: string
   projectPaths: string[]
   hint?: string
 }
@@ -77,8 +95,10 @@ export const ENVIRONMENTS: Record<Environment, EnvironmentConfig> = {
   antigravity: {
     name: 'antigravity',
     label: 'Antigravity',
-    globalPath: join(homedir(), '.gemini', 'antigravity', 'skills'),
-    projectPaths: ['.agent/skills/'],
+    globalPath: join(homedir(), '.gemini', 'config', 'skills'),
+    legacyGlobalPath: join(homedir(), '.gemini', 'antigravity', 'skills'),
+    projectPaths: ['.agents/skills/', '.agent/skills/'],
+    hint: 'AGY App + agy CLI + T3 Code AGY · ~/.gemini/config/skills',
   },
   augment: {
     name: 'augment',
@@ -89,9 +109,9 @@ export const ENVIRONMENTS: Record<Environment, EnvironmentConfig> = {
   'claude-code': {
     name: 'claude-code',
     label: 'Claude Code',
-    globalPath: join(homedir(), '.claude', 'skills'),
+    globalPath: join(claudeConfigDir(), 'skills'),
     projectPaths: ['.claude/skills/'],
-    hint: 'recommended',
+    hint: 'T3 Code / Orca · Claude Code provider · .claude/skills',
   },
   openclaw: {
     name: 'openclaw',
@@ -114,8 +134,9 @@ export const ENVIRONMENTS: Record<Environment, EnvironmentConfig> = {
   codex: {
     name: 'codex',
     label: 'Codex',
-    globalPath: join(homedir(), '.codex', 'skills'),
-    projectPaths: ['.agents/skills/'],
+    globalPath: join(process.env.CODEX_HOME ? resolve(process.env.CODEX_HOME) : join(homedir(), '.codex'), 'skills'),
+    projectPaths: [sharedRoot, '.codex/skills/'],
+    hint: 'T3 Code / Orca · Codex provider · shared or $CODEX_HOME/skills',
   },
   'command-code': {
     name: 'command-code',
@@ -151,7 +172,8 @@ export const ENVIRONMENTS: Record<Environment, EnvironmentConfig> = {
     name: 'gemini-cli',
     label: 'Gemini CLI',
     globalPath: join(homedir(), '.gemini', 'skills'),
-    projectPaths: ['.agents/skills/'],
+    hint: 'Gemini CLI · ~/.gemini/skills or shared ~/.agents/skills',
+    projectPaths: [sharedRoot, '.gemini/skills/'],
   },
   'github-copilot': {
     name: 'github-copilot',
@@ -314,21 +336,21 @@ export const ENVIRONMENTS: Record<Environment, EnvironmentConfig> = {
 /**
  * 获取环境目标路径（全局）
  */
-export function getGlobalEnvPath(env: Environment): string {
-  return ENVIRONMENTS[env].globalPath
+export function getGlobalEnvPath(env: InstallTarget): string {
+  return getEnvConfig(env).globalPath
 }
 
 /**
  * 获取项目级环境路径列表
  */
-export function getProjectEnvPaths(env: Environment, projectDir: string = process.cwd()): string[] {
-  return ENVIRONMENTS[env].projectPaths.map((p) => join(projectDir, p))
+export function getProjectEnvPaths(env: InstallTarget, projectDir: string = process.cwd()): string[] {
+  return getEnvConfig(env).projectPaths.map((p) => join(projectDir, p))
 }
 
 /**
  * 获取第一个存在的项目级环境路径
  */
-export function getFirstExistingProjectPath(env: Environment, projectDir: string = process.cwd()): string | null {
+export function getFirstExistingProjectPath(env: InstallTarget, projectDir: string = process.cwd()): string {
   const paths = getProjectEnvPaths(env, projectDir)
   for (const path of paths) {
     if (existsSync(path)) {
@@ -349,26 +371,33 @@ export function getAllowedEnvironments(): Environment[] {
 /**
  * 获取环境配置
  */
-export function getEnvConfig(env: Environment): EnvironmentConfig {
-  return ENVIRONMENTS[env]
+export function getEnvConfig(env: InstallTarget): EnvironmentConfig {
+  return env === 'shared' ? shared : ENVIRONMENTS[env]
+}
+
+// Discovery order is independent of the default write location.
+export function getDiscoveryPaths(env: InstallTarget, global: boolean, projectDir = process.cwd()): string[] {
+  if (!global) return getProjectEnvPaths(env, projectDir)
+  const native = getGlobalEnvPath(env)
+  return env === 'codex' || env === 'gemini-cli' ? [shared.globalPath, native] : [native]
 }
 
 /**
  * 检查环境路径是否存在
  */
-export function checkEnvPathExists(env: Environment, global: boolean = false): boolean {
-  if (global) {
-    return existsSync(getGlobalEnvPath(env))
-  }
-  return getFirstExistingProjectPath(env) !== null
+export function checkEnvPathExists(env: InstallTarget, global: boolean = false): boolean {
+  const legacy = getEnvConfig(env).legacyGlobalPath
+  return getDiscoveryPaths(env, global).some(path => existsSync(path)) ||
+    !!(global && legacy && existsSync(legacy))
 }
 
 /**
  * 获取用于 @clack/prompts multiselect 的选项列表
  */
 export function getEnvOptions() {
-  return getAllowedEnvironments().map((env) => {
-    const config = ENVIRONMENTS[env]
+  const targets: InstallTarget[] = ['shared', ...getAllowedEnvironments()]
+  return targets.map((env) => {
+    const config = getEnvConfig(env)
     return {
       value: env,
       label: config.label,
@@ -377,20 +406,42 @@ export function getEnvOptions() {
   })
 }
 
-/**
- * 解析环境字符串（从命令行参数）
- */
-export function parseEnvironments(envString: string): Environment[] {
-  const envs = envString.split(',').map((e) => e.trim() as Environment)
-  const validEnvs: Environment[] = []
+const hostTargets = new Map<string, InstallTarget>([
+  ['orca', 'shared'],
+  ['t3code', 'codex'],
+  ['t3code:codex', 'codex'],
+  ['t3code:claude-code', 'claude-code'],
+  ['t3code:antigravity', 'antigravity'],
+  ['orca:claude-code', 'claude-code'],
+  ['orca:codex', 'shared'],
+  ['orca:gemini-cli', 'shared'],
+  ['orca:antigravity', 'antigravity'],
+])
 
-  for (const env of envs) {
-    if (getAllowedEnvironments().includes(env)) {
-      validEnvs.push(env)
+export const targetHelp = 'Comma-separated targets, e.g. shared (Orca), codex, gemini-cli, claude-code, t3code (Codex), t3code:claude-code or t3code:antigravity'
+
+function normalizeTarget(raw: string) {
+  return raw.trim().toLowerCase().replace(/^t3-code(?=:|$)/, 't3code')
+}
+
+// T3's AGY reader also sees compatibility roots that are never AGY write targets.
+export function discoveryFilter(envString: string): string[] {
+  return envString.split(',').flatMap(raw => {
+    const target = normalizeTarget(raw)
+    return target === 't3code:antigravity' ? [target] : parseEnvironments(raw)
+  })
+}
+
+export function parseEnvironments(envString: string): InstallTarget[] {
+  const valid = new Set<InstallTarget>()
+  for (const raw of envString.split(',')) {
+    const name = normalizeTarget(raw)
+    const env = hostTargets.get(name) ?? name
+    if (env === 'shared' || Object.hasOwn(ENVIRONMENTS, env)) {
+      valid.add(env as InstallTarget)
     } else {
-      console.warn(`Unknown environment: ${env}`)
+      console.warn(`Unknown environment: ${raw}`)
     }
   }
-
-  return validEnvs
+  return [...valid]
 }

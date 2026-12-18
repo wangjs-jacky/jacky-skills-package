@@ -63,8 +63,8 @@ graph TB
     S2 -->|"j-skills link"| R
     S3 -->|"j-skills link"| R
 
-    R -->|"j-skills install (symlink)"| P1
-    R -->|"j-skills install (symlink)"| P2
+    R -->|"j-skills install"| P1
+    R -->|"j-skills install"| P2
     R -->|"j-skills install --global"| G1
     R -->|"j-skills install --global"| G2
 ```
@@ -103,21 +103,9 @@ j-skills install my-awesome-skill --global
 j-skills install my-awesome-skill --env claude-code,cursor,windsurf
 ```
 
-**What happens**: Symlinks are created in the target agent's skills directory, pointing to your original skill.
+### Step 3: Check how updates reach the agent
 
-### Step 3: Develop with Hot-Reload
-
-Since everything uses symlinks, your changes are instantly available everywhere:
-
-```bash
-# Edit your skill
-vim ~/projects/my-awesome-skill/skill.md
-
-# Changes are immediately visible in:
-# - .claude/skills/my-awesome-skill/
-# - .cursor/skills/my-awesome-skill/
-# - All other installed locations!
-```
+Symlinks reflect edits to the source directory. A copy is a snapshot. A repeat install reuses it. To refresh a managed copy, check its scope and back up local edits before uninstalling and installing again. Run `j-skills list --all` to see the installed paths.
 
 ## Why Symlinks?
 
@@ -150,7 +138,7 @@ npm info @wangjs-jacky/j-skills
 ### `link` - Register Skills
 
 ```bash
-# Link current directory (must contain skill.md)
+# Link current directory (must contain SKILL.md)
 j-skills link
 
 # Link specific directory
@@ -233,7 +221,10 @@ j-skills follows the [Vercel Skills Specification](https://github.com/vercel-lab
 
 | Agent | Project Path | Global Path |
 |-------|--------------|-------------|
-| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
+| Shared skills (`shared`, `orca`) | `.agents/skills/` | `~/.agents/skills/` |
+| T3 Code (`t3code`) | Selected provider, see below | Same provider routing |
+| Codex (`codex`) | `.agents/skills/` and `.codex/skills/` | Shared root and `$CODEX_HOME/skills/` (default `~/.codex/skills/`) |
+| Claude Code (`claude-code`) | `.claude/skills/` | `~/.claude/skills/` or `$CLAUDE_CONFIG_DIR/skills/` |
 | Cursor | `.cursor/skills/` | `~/.cursor/skills/` |
 | OpenCode | `.agents/skills/` | `~/.config/opencode/skills/` |
 | Cline | `.cline/skills/` | `~/.cline/skills/` |
@@ -242,13 +233,41 @@ j-skills follows the [Vercel Skills Specification](https://github.com/vercel-lab
 | GitHub Copilot | `.agents/skills/` | `~/.copilot/skills/` |
 | Augment | `.augment/skills/` | `~/.augment/skills/` |
 | Roo Code | `.roo/skills/` | `~/.roo/skills/` |
-| Gemini CLI | `.agents/skills/` | `~/.gemini/skills/` |
+| Google Antigravity (`antigravity`) | `.agents/skills/` first, then `.agent/skills/` | `~/.gemini/config/skills/` |
+| Gemini CLI (`gemini-cli`) | `.agents/skills/` and `.gemini/skills/` | Shared root and `~/.gemini/skills/` |
+
+### T3 Code, Orca and shared skills
+
+```bash
+j-skills list --all --env t3code:codex,gemini-cli --json
+j-skills install my-skill --global --env codex,gemini-cli
+j-skills install my-skill --env t3code:claude-code
+j-skills uninstall my-skill --global --env gemini-cli
+```
+
+- **Choose a provider.** `t3code` and `t3code:codex` select Codex. For other T3 Code sessions use `t3code:claude-code` or `t3code:antigravity`. The latter also lists the read-only compatibility paths `~/.gemini/antigravity-cli/skills/` and project `.gemini/skills/`. `orca`, `orca:codex` and `orca:gemini-cli` select the shared root. `orca:claude-code` and `orca:antigravity` select the corresponding native paths. The CLI uses the provider you specify and does not inspect a running session.
+- **Install once.** An individual global Codex or Gemini CLI install reuses an existing shared entry, otherwise it defaults to the dedicated path. Selecting both together uses one `~/.agents/skills/` entry on a fresh install. A Claude directory linked to the same root also shares this entry. Existing native installs stay in place. A request to create a shared copy that would shadow one fails with a conflict. `--all-env` selects all native environments for a single skill or `install --profile <name>`. Using `-y` alone keeps the four defaults of Claude Code, Cursor, OpenCode and Codex.
+- **Read the list.** `list --all --json` groups results by project and global scope, with one row per physical directory entry. `availableTo` indicates potential readers, `installedFor` shows recorded targets in that scope, and `realPath` identifies the resolved source. `sameSourceAs` marks a second link to a source already listed. Check the host for actual activation. `scan-agents` registers external shared sources without claiming ownership.
+- **Uninstall safely.** The current project is the default scope. Use `--global` for the user scope and `--env` to narrow the selection. Removing one reference keeps entries still used by another target or scope. To remove the last managed shared entry after the example above, review `list` and run `j-skills uninstall my-skill --global --env codex --include-shared`. `-y` only skips confirmation. Ordinary uninstall preserves manual installs, older installs without path records, edited copies, replaced links, source registrations and caches. Unlinking a skill leaves its source intact.
+
+### Installing and migrating Antigravity skills
+
+Choose `--env antigravity` for a global install shared by the Antigravity App and `agy` CLI. The CLI also reads the Gemini CLI directory, which the App skips. See [Google's discovery rules](https://antigravity.google/docs/customization-discovery/).
+
+```bash
+j-skills list --global --search my-skill
+j-skills config:set installMethod symlink
+j-skills install my-skill --global --env antigravity
+```
+
+- **Installation method**. The setting applies to future installs. Existing entries keep their original method. If `~/.gemini/config/skills.json` already includes the source, that declaration may be enough. A `copy` creates a separate real path and can consume extra customization tokens. The warning checks direct `entries`, `include_only` and `exclude`. It skips `inherits` and leaves the manifest untouched. A `symlink` preserves the same real path and reflects edits.
+- **Project installs**. Omit `--global`. Without a configured method, AGY project installs copy the source directory. Links outside the workspace may be skipped. Check `/skills` in `agy`.
+- **Migration**. `list --global` marks installations under `~/.gemini/antigravity/skills/` as legacy. A default `scan-agents` warns without registering them. Reinstall from an independent source and verify with `/skills` before using `j-skills uninstall my-skill --global --legacy-antigravity` to remove only the old installation. Ordinary uninstall preserves legacy files. Warnings go to stderr so stdout stays parseable with `--json`.
 
 <details>
 <summary>View All 35+ Agents</summary>
 
 - Amp / Kimi CLI / Replit - `.agents/skills/`
-- Antigravity - `.agent/skills/`
 - OpenClaw - `skills/`
 - CodeBuddy - `.codebuddy/skills/`
 - Command Code - `.commandcode/skills/`
@@ -355,7 +374,7 @@ pnpm build:macos
 
 ## Skill Format
 
-Create a `skill.md` file in your skill directory:
+Create a `SKILL.md` file in your skill directory:
 
 ```markdown
 ---

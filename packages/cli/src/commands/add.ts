@@ -4,7 +4,7 @@
 import { cac } from 'cac'
 import * as p from '@clack/prompts'
 import { resolve, basename, join } from 'path'
-import { existsSync, mkdirSync, rmSync, readdirSync, cpSync, writeFileSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, readdirSync, cpSync } from 'fs'
 import { createWriteStream } from 'fs'
 import { pipeline } from 'stream/promises'
 import { Readable } from 'stream'
@@ -17,10 +17,10 @@ import { readSkillMetadata } from '../lib/skill-metadata.js'
 import { success, error, info, warn, verbose } from '../lib/log.js'
 import { setVerboseMode } from '../lib/log.js'
 import { isCancel } from '@clack/prompts'
-import { installToEnv } from './install.js'
-import { getGlobalDir } from '../lib/paths.js'
-import type { Environment } from '../lib/environments.js'
-import { parseEnvironments } from '../lib/environments.js'
+import { installToTargets } from './install.js'
+import { ensureGlobalDir, getGlobalDir } from '../lib/paths.js'
+import { realPath, validSkillName } from '../lib/installations.js'
+import { parseEnvironments, targetHelp } from '../lib/environments.js'
 
 // ==================== URL 解析 ====================
 
@@ -209,8 +209,8 @@ export function registerAddCommand(cli: ReturnType<typeof cac>): void {
     .command('add <source>', 'Add external skill from GitHub URL or local path')
     .option('--target <path>', 'Target project directory (default: CWD)')
     .option('-g, --global', 'Install to global directory')
-    .option('-e, --env <environments>', 'Also install to environments (comma-separated)')
-    .option('--force', 'Force overwrite existing skill')
+    .option('-e, --env <environments>', targetHelp)
+    .option('--force', 'Replace a source registration, never overwrite a skill directory')
     .option('--json', 'Output as JSON')
     .option('--verbose', 'Show detailed logs')
     .action(
@@ -229,6 +229,7 @@ export function registerAddCommand(cli: ReturnType<typeof cac>): void {
           setVerboseMode(true)
         }
 
+        ensureGlobalDir()
         const sourceType = detectSourceType(source)
         verbose(`检测到来源类型: ${sourceType}`)
 
@@ -262,8 +263,8 @@ async function handleGitHubAdd(
 
   verbose(`GitHub: ${urlInfo.owner}/${urlInfo.repo} (branch: ${urlInfo.branch}${urlInfo.subDir ? `, path: ${urlInfo.subDir}` : ''})`)
 
-  const s = p.spinner()
-  s.start('从 GitHub 下载 ...')
+  const s = options?.json ? undefined : p.spinner()
+  s?.start('从 GitHub 下载 ...')
 
   // 确定目标目录
   const targetProject = options?.target ? resolve(options.target) : process.cwd()
@@ -271,7 +272,7 @@ async function handleGitHubAdd(
     ? join(getGlobalDir(), 'external')
     : join(targetProject, '.agents', 'skills')
 
-  let extractDir: string | undefined
+  let tmpDir: string | undefined
   let installedSkillName: string | undefined
   let installedSkillPath: string | undefined
 
@@ -297,8 +298,8 @@ async function handleGitHubAdd(
     }
 
     // 保存 tarball 到临时目录
-    const tmpDir = join(agentsSkillsDir, '.tmp-download')
-    mkdirSync(tmpDir, { recursive: true })
+    mkdirSync(agentsSkillsDir, { recursive: true })
+    tmpDir = mkdtempSync(join(agentsSkillsDir, '.tmp-download-'))
     const tmpFile = join(tmpDir, 'repo.tar.gz')
 
     const fileStream = createWriteStream(tmpFile)
@@ -307,7 +308,7 @@ async function handleGitHubAdd(
 
     // 解压
     const { execSync } = await import('child_process')
-    extractDir = join(tmpDir, 'extract')
+    const extractDir = join(tmpDir, 'extract')
     mkdirSync(extractDir, { recursive: true })
     execSync(`tar -xzf "${tmpFile}" -C "${extractDir}"`, { stdio: 'pipe' })
 
@@ -338,7 +339,7 @@ async function handleGitHubAdd(
         ? skillDirs.find(d => d.includes(urlInfo.subDir!)) || skillDirs[0]
         : skillDirs[0]
     } else {
-      s.stop('发现多个 skill')
+      s?.stop('发现多个 skill')
       const choices = skillDirs.map(d => ({
         value: d,
         label: basename(d),
@@ -352,7 +353,7 @@ async function handleGitHubAdd(
         process.exit(0)
       }
       selectedDir = selected as string
-      s.start('继续安装 ...')
+      s?.start('继续安装 ...')
     }
 
     // 确定安装名称
@@ -361,30 +362,24 @@ async function handleGitHubAdd(
       : basename(selectedDir)
     installedSkillPath = join(agentsSkillsDir, installedSkillName)
 
-    // 检查是否已存在
-    if (existsSync(installedSkillPath) && !options?.force) {
-      const existing = getSkill(installedSkillName)
-      if (existing && existing.source === 'marketplace') {
-        s.stop('跳过')
-        if (options?.json) {
-          console.log(JSON.stringify({
-            success: true,
-            action: 'skipped',
-            skill: { name: installedSkillName, path: installedSkillPath },
-            message: 'Skill already registered',
-          }, null, 2))
-          return
-        }
-        warn(`"${installedSkillName}" 已注册，使用 --force 覆盖`)
-        return
+    if (!validSkillName(installedSkillName)) throw new Error('Invalid skill name.')
+    const existing = getSkill(installedSkillName)
+    if (lstatSync(installedSkillPath, { throwIfNoEntry: false })) {
+      if (existing?.remoteUrl !== url || existing.path !== installedSkillPath || !existsSync(installedSkillPath)) {
+        throw new Error(`Existing skill kept: ${installedSkillPath}`)
       }
+      s?.stop('保留已有目录')
+      installAddedSkill(installedSkillName, installedSkillPath, options)
+      if (options?.json) {
+        console.log(JSON.stringify({
+          success: true, action: 'skipped', skill: { name: installedSkillName, path: installedSkillPath },
+        }, null, 2))
+      } else warn(`"${installedSkillName}" 已注册，保留已有目录`)
+      return
     }
-
-    // 复制到目标位置
-    if (existsSync(installedSkillPath)) {
-      rmSync(installedSkillPath, { recursive: true, force: true })
-    }
-    cpSync(selectedDir, installedSkillPath, { recursive: true })
+    if (existing && !options?.force) throw new Error(`Skill already registered: ${installedSkillName}`)
+    mkdirSync(installedSkillPath)
+    cpSync(selectedDir, installedSkillPath, { recursive: true, force: false, errorOnExist: true })
 
     // 注册到 registry
     registerSkill({
@@ -396,22 +391,9 @@ async function handleGitHubAdd(
       installedVia: 'download',
     })
 
-    s.stop('下载完成')
+    s?.stop('下载完成')
 
-    // 安装到指定环境
-    if (options?.env) {
-      const targetEnvs = parseEnvironments(options.env)
-      if (targetEnvs.length > 0) {
-        for (const env of targetEnvs) {
-          try {
-            installToEnv(installedSkillPath!, env, options?.global || false, options?.target || process.cwd())
-            verbose(`安装到 ${env} 完成`)
-          } catch (err) {
-            warn(`安装到 ${env} 失败: ${(err as Error).message}`)
-          }
-        }
-      }
-    }
+    installAddedSkill(installedSkillName, installedSkillPath, options)
 
     // 输出结果
     if (options?.json) {
@@ -432,26 +414,13 @@ async function handleGitHubAdd(
     info(`  路径: ${installedSkillPath}`)
 
   } catch (err) {
-    s.stop('下载失败')
-    // 清理残留
-    if (extractDir && existsSync(extractDir)) {
-      rmSync(extractDir, { recursive: true, force: true })
-    }
-    if (options?.json) {
-      console.log(JSON.stringify({
-        success: false,
-        error: (err as Error).message,
-      }, null, 2))
-      process.exit(1)
-    }
-    error(`下载失败: ${(err as Error).message}`)
-    process.exit(1)
+    s?.stop('下载失败')
+    const message = (err as Error).message
+    if (options?.json) console.log(JSON.stringify({ success: false, error: message }, null, 2))
+    else error(message)
+    process.exitCode = 1
   } finally {
-    // 清理临时目录
-    const tmpDir = join(agentsSkillsDir, '.tmp-download')
-    if (existsSync(tmpDir)) {
-      rmSync(tmpDir, { recursive: true, force: true })
-    }
+    if (tmpDir) rmSync(tmpDir, { recursive: true, force: true })
   }
 }
 
@@ -499,40 +468,29 @@ async function handleLocalAdd(
   const skillName = basename(resolvedPath)
   const metadata = readSkillMetadata(resolvedPath)
 
-  // 检查同名 linked skill
   const existing = getSkill(skillName)
-  if (existing && existing.source === 'linked' && !options?.force) {
-    if (options?.json) {
-      console.log(JSON.stringify({
-        success: false,
-        error: `"${skillName}" 已作为 linked skill 注册，使用 --force 覆盖`,
-      }, null, 2))
-      process.exit(1)
+  const sameSource = existing && realPath(existing.originPath ?? existing.path) === realPath(resolvedPath)
+  try {
+    if (existing && !sameSource && !options?.force) {
+      throw new Error(`"${skillName}" 已注册到其他来源，保留原有注册信息`)
     }
-    error(`"${skillName}" 已作为 linked skill 注册，使用 --force 覆盖`)
-    process.exit(1)
-  }
-
-  // 注册
-  registerSkill({
-    name: skillName,
-    path: resolvedPath,
-    source: 'marketplace',
-    originPath: resolvedPath,
-    installedVia: 'scan',
-    category: metadata.category,
-  })
-
-  // 安装到指定环境
-  if (options?.env) {
-    const targetEnvs = parseEnvironments(options.env)
-    for (const env of targetEnvs) {
-      try {
-        installToEnv(resolvedPath, env, options?.global || false, options?.target || process.cwd())
-      } catch (err) {
-        warn(`安装到 ${env} 失败: ${(err as Error).message}`)
-      }
+    installAddedSkill(skillName, resolvedPath, options)
+    if (!sameSource) {
+      registerSkill({
+        name: skillName,
+        path: resolvedPath,
+        source: 'marketplace',
+        originPath: resolvedPath,
+        installedVia: 'scan',
+        category: metadata.category,
+      })
     }
+  } catch (err) {
+    const message = (err as Error).message
+    if (options?.json) console.log(JSON.stringify({ success: false, error: message }, null, 2))
+    else error(message)
+    process.exitCode = 1
+    return
   }
 
   // 输出
@@ -551,4 +509,15 @@ async function handleLocalAdd(
 
   success(`注册外部 skill "${skillName}"`)
   info(`  路径: ${resolvedPath}`)
+}
+
+function installAddedSkill(
+  name: string,
+  source: string,
+  options?: { env?: string; global?: boolean; target?: string }
+) {
+  if (!options?.env) return
+  const environments = parseEnvironments(options.env)
+  if (!environments.length) throw new Error('No valid environments specified.')
+  installToTargets({ name, path: source, source: 'marketplace' }, environments, options.global, options.target)
 }

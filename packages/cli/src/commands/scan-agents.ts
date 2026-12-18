@@ -3,18 +3,20 @@
  */
 import { cac } from 'cac'
 import * as p from '@clack/prompts'
+import { legacySkillNames, legacySkillsDir, warnLegacySkills } from '../lib/antigravity.js'
 import { resolve, basename } from 'path'
 import { existsSync, readdirSync, statSync } from 'fs'
 import { homedir } from 'os'
 import {
   registerSkill,
-  getSkill,
-  listSkills,
+  readRegistry,
 } from '../lib/registry.js'
+import { directoryKey, realPath, validSkillName } from '../lib/installations.js'
+import { hasSkillFile } from '../lib/installed-skills.js'
+import { ensureGlobalDir } from '../lib/paths.js'
 import { readSkillMetadata } from '../lib/skill-metadata.js'
-import { success, error, info, warn, verbose } from '../lib/log.js'
+import { success, info, warn, verbose } from '../lib/log.js'
 import { setVerboseMode } from '../lib/log.js'
-import { isCancel } from '@clack/prompts'
 
 /**
  * 扫描结果
@@ -35,18 +37,12 @@ interface ScannedSkill {
 }
 
 /**
- * 检查目录是否包含 SKILL.md 或 skill.md
- */
-function hasSkillFile(dir: string): boolean {
-  return existsSync(resolve(dir, 'SKILL.md')) || existsSync(resolve(dir, 'skill.md'))
-}
-
-/**
  * 扫描 ~/.agents/skills/ 目录下的 skill
  */
 export function scanAgentsDir(basePath?: string, force: boolean = false): ScanResult {
-  // .agents/skills/ 固定在用户主目录下
   const base = basePath ? resolve(basePath) : homedir()
+  // Legacy installations are not marketplace sources, even with --force.
+  if (base === homedir()) warnLegacySkills(legacySkillNames())
   const agentsPath = resolve(base, '.agents', 'skills')
   const result: ScanResult = {
     scanned: 0,
@@ -60,13 +56,15 @@ export function scanAgentsDir(basePath?: string, force: boolean = false): ScanRe
     return result
   }
 
-  // 获取已注册的 linked skills（不覆盖）
-  const linkedSkills = listSkills({ source: 'linked' })
-  const linkedNames = new Set(linkedSkills.map(s => s.name))
-
-  // 获取已注册的 marketplace skills（按路径索引去重）
-  const marketplaceSkills = listSkills({ source: 'marketplace' })
-  const marketplacePaths = new Map(marketplaceSkills.map(s => [s.path, s.name]))
+  const registry = readRegistry()
+  const sources = new Map<string, string>()
+  for (const skill of Object.values(registry.skills)) {
+    const source = realPath(skill.originPath ?? skill.path)
+    if (source) sources.set(source, skill.name)
+  }
+  const managed = new Set(registry.installations?.map(r => r.path))
+  const root = directoryKey(agentsPath)
+  if (root === realPath(legacySkillsDir)) return result
 
   let entries: string[]
   try {
@@ -88,7 +86,7 @@ export function scanAgentsDir(basePath?: string, force: boolean = false): ScanRe
     }
 
     // 检查是否包含 SKILL.md
-    if (!hasSkillFile(fullPath)) {
+    if (!validSkillName(entry) || !hasSkillFile(fullPath)) {
       verbose(`跳过（无 SKILL.md）: ${entry}`)
       continue
     }
@@ -97,47 +95,21 @@ export function scanAgentsDir(basePath?: string, force: boolean = false): ScanRe
     const skillName = basename(fullPath)
     const metadata = readSkillMetadata(fullPath)
 
-    // 去重：linked skill 不覆盖
-    if (linkedNames.has(skillName)) {
+    const existingSkill = registry.skills[skillName]
+    const source = realPath(fullPath)!
+    const previous = sources.get(source)
+    // --force can refresh a marketplace source, but cannot make an installed
+    // copy its own source or take over a linked or global registration.
+    if (managed.has(resolve(root, entry)) || (previous && previous !== skillName) ||
+        (existingSkill && (existingSkill.source !== 'marketplace' || !force))) {
       result.skipped++
       result.skills.push({
         name: skillName,
         path: fullPath,
         description: metadata.description,
         category: metadata.category,
-        action: 'skipped-linked',
+        action: existingSkill?.source === 'linked' ? 'skipped-linked' : 'skipped-duplicate',
       })
-      verbose(`跳过（已 link）: ${skillName}`)
-      continue
-    }
-
-    // 去重：相同路径的 marketplace skill
-    const existingName = marketplacePaths.get(fullPath)
-    if (existingName && !force) {
-      result.skipped++
-      result.skills.push({
-        name: existingName,
-        path: fullPath,
-        description: metadata.description,
-        category: metadata.category,
-        action: 'skipped-duplicate',
-      })
-      verbose(`跳过（已注册）: ${existingName}`)
-      continue
-    }
-
-    // 去重：同名的 marketplace skill（不同路径）
-    const existingSkill = getSkill(skillName)
-    if (existingSkill && existingSkill.source === 'marketplace' && !force) {
-      result.skipped++
-      result.skills.push({
-        name: skillName,
-        path: fullPath,
-        description: metadata.description,
-        category: metadata.category,
-        action: 'skipped-duplicate',
-      })
-      verbose(`跳过（同名已注册）: ${skillName}`)
       continue
     }
 
@@ -153,6 +125,7 @@ export function scanAgentsDir(basePath?: string, force: boolean = false): ScanRe
       installedEnvironments: existingSkill?.installedEnvironments,
     })
 
+    sources.set(source, skillName)
     result.registered++
     result.skills.push({
       name: skillName,
@@ -189,17 +162,18 @@ export function registerScanAgentsCommand(cli: ReturnType<typeof cac>): void {
           setVerboseMode(true)
         }
 
+        ensureGlobalDir()
         const basePath = scanPath ? resolve(scanPath) : homedir()
         const force = options?.force || false
 
         verbose(`扫描路径: ${basePath}/.agents/skills/`)
 
-        const s = p.spinner()
-        s.start('扫描 .agents/skills/ ...')
+        const s = options?.json ? undefined : p.spinner()
+        s?.start('扫描 .agents/skills/ ...')
 
         const result = scanAgentsDir(basePath, force)
 
-        s.stop(`扫描完成`)
+        s?.stop(`扫描完成`)
 
         // JSON 输出
         if (options?.json) {

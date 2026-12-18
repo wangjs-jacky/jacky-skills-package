@@ -63,8 +63,8 @@ graph TB
     S2 -->|"j-skills link"| R
     S3 -->|"j-skills link"| R
 
-    R -->|"j-skills install (symlink)"| P1
-    R -->|"j-skills install (symlink)"| P2
+    R -->|"j-skills install"| P1
+    R -->|"j-skills install"| P2
     R -->|"j-skills install --global"| G1
     R -->|"j-skills install --global"| G2
 ```
@@ -103,21 +103,9 @@ j-skills install my-awesome-skill --global
 j-skills install my-awesome-skill --env claude-code,cursor,windsurf
 ```
 
-**发生了什么**：在目标 agent 的 skills 目录中创建软链接，指向你的原始 skill。
+### 第三步：确认更新方式
 
-### 第三步：热更新开发
-
-由于全部使用软链接，你的修改会即时同步到所有地方：
-
-```bash
-# 编辑你的 skill
-vim ~/projects/my-awesome-skill/skill.md
-
-# 修改立即可见于：
-# - .claude/skills/my-awesome-skill/
-# - .cursor/skills/my-awesome-skill/
-# - 所有其他已安装位置！
-```
+软链接直接指向源码，修改源文件后即可读到新内容。复制安装保留独立快照，重复安装会复用已有副本。需要刷新受管副本时，先核对作用域并备份本地修改，再卸载并重新安装。用 `j-skills list --all` 查看实际安装位置。
 
 ## 为什么用软链接？
 
@@ -150,7 +138,7 @@ npm info @wangjs-jacky/j-skills
 ### `link` - 注册 Skills
 
 ```bash
-# 注册当前目录（必须包含 skill.md）
+# 注册当前目录（必须包含 SKILL.md）
 j-skills link
 
 # 注册指定目录
@@ -233,7 +221,10 @@ j-skills 遵循 [Vercel Skills 规范](https://github.com/vercel-labs/skills#ava
 
 | Agent | 项目路径 | 全局路径 |
 |-------|---------|----------|
-| Claude Code | `.claude/skills/` | `~/.claude/skills/` |
+| 共享目录（`shared`、`orca`） | `.agents/skills/` | `~/.agents/skills/` |
+| T3 Code（`t3code`） | 按 provider 选择，下文列出对应参数 | 同左 |
+| Codex（`codex`） | `.agents/skills/`，兼容 `.codex/skills/` | 共享目录和 `$CODEX_HOME/skills/`，后者默认是 `~/.codex/skills/` |
+| Claude Code（`claude-code`） | `.claude/skills/` | `~/.claude/skills/`，可由 `$CLAUDE_CONFIG_DIR/skills/` 覆盖 |
 | Cursor | `.cursor/skills/` | `~/.cursor/skills/` |
 | OpenCode | `.agents/skills/` | `~/.config/opencode/skills/` |
 | Cline | `.cline/skills/` | `~/.cline/skills/` |
@@ -242,13 +233,41 @@ j-skills 遵循 [Vercel Skills 规范](https://github.com/vercel-labs/skills#ava
 | GitHub Copilot | `.agents/skills/` | `~/.copilot/skills/` |
 | Augment | `.augment/skills/` | `~/.augment/skills/` |
 | Roo Code | `.roo/skills/` | `~/.roo/skills/` |
-| Gemini CLI | `.agents/skills/` | `~/.gemini/skills/` |
+| Google Antigravity (`antigravity`) | `.agents/skills/` 优先，兼容 `.agent/skills/` | `~/.gemini/config/skills/` |
+| Gemini CLI (`gemini-cli`) | `.agents/skills/`，兼容 `.gemini/skills/` | 共享目录和 `~/.gemini/skills/` |
+
+### T3 Code、Orca 与共享技能
+
+```bash
+j-skills list --all --env t3code:codex,gemini-cli --json
+j-skills install my-skill --global --env codex,gemini-cli
+j-skills install my-skill --env t3code:claude-code
+j-skills uninstall my-skill --global --env gemini-cli
+```
+
+- **选择宿主**。`t3code` 和 `t3code:codex` 选择 Codex。使用其他 provider 时指定 `t3code:claude-code` 或 `t3code:antigravity`。后者还会在列表中检查用户级 `~/.gemini/antigravity-cli/skills/` 和项目级 `.gemini/skills/`。这两个兼容目录只用于发现。`orca`、`orca:codex` 和 `orca:gemini-cli` 选择共享目录，`orca:claude-code`、`orca:antigravity` 选择对应专属目录。CLI 不会创建虚构的宿主目录，也不会自动读取当前会话的 provider。
+- **选择安装位置**。单独全局安装 Codex 或 Gemini CLI 时先复用共享目录的已有入口，新增时默认写入各自的专属目录。两者一起选且没有已有专属安装时，只写一份 `~/.agents/skills/`。如果 Claude 的目录已链接到共享根，安装时也会合并。已有专属安装会保留，显式创建会遮蔽它的共享副本时会报冲突。`--all-env` 在单个安装和 `install --profile <name>` 中都选择全部原生环境。单用 `-y` 仍选 Claude Code、Cursor、OpenCode 和 Codex。
+- **读懂列表**。`list --all --json` 按项目和全局分组，每个实际目录入口列一次。`availableTo` 表示可能读取它的环境，`installedFor` 来自当前作用域的安装记录，`realPath` 是实际来源，`sameSourceAs` 标出指向同一来源的其他入口。实际加载情况以宿主为准。`scan-agents` 只注册共享根里的外部来源，不会因此获得删除权限。
+- **安全卸载**。`uninstall` 默认限当前项目，`--global` 限用户级，`--env` 可进一步缩小范围。其他环境或作用域仍引用时只解除指定引用。要移除共享目录的最后一份受管安装，核对 `list` 后显式使用 `j-skills uninstall my-skill --global --env codex --include-shared`。`-y` 只跳过询问。普通卸载保留手工安装、没有路径记录的旧安装、改过的副本、被替换的链接、来源注册和缓存。移除软链接时保留源文件。
+
+### Antigravity 安装与迁移
+
+Antigravity App 和 `agy` CLI 共用 `--env antigravity` 的全局目录。`agy` 还会读取 Gemini CLI 目录，App 不读取该目录。详见 [Google 的技能发现规则](https://antigravity.google/docs/customization-discovery/)。
+
+```bash
+j-skills list --global --search my-skill
+j-skills config:set installMethod symlink
+j-skills install my-skill --global --env antigravity
+```
+
+- **选择安装方式**。设置对后续安装生效，已有入口不会自动转换。若 `~/.gemini/config/skills.json` 已引用同一来源，通常可直接使用已有声明。`copy` 会产生不同的真实路径，可能额外消耗定制内容预算。CLI 会检查直接声明的 `entries`、`include_only` 和 `exclude`，不会展开 `inherits` 或改写清单。使用 `symlink` 可保留相同的真实路径并同步源码修改。
+- **项目安装**。省略 `--global`。未设置安装方式时，AGY 项目安装会复制实际目录。项目外的软链接目标可能被跳过，请在 `agy` 中用 `/skills` 核对。
+- **旧版迁移**。`list --global` 标出 `~/.gemini/antigravity/skills/` 下的旧安装，默认的 `scan-agents` 只提示迁移，不把它们注册为新来源。从独立源码重新安装并核对 `/skills` 后，才可用 `j-skills uninstall my-skill --global --legacy-antigravity` 单独删除旧版。普通卸载保留旧文件。提示写入 stderr，`--json` 结果写入 stdout。
 
 <details>
 <summary>查看全部 35+ Agents</summary>
 
 - Amp / Kimi CLI / Replit - `.agents/skills/`
-- Antigravity - `.agent/skills/`
 - OpenClaw - `skills/`
 - CodeBuddy - `.codebuddy/skills/`
 - Command Code - `.commandcode/skills/`
@@ -323,7 +342,7 @@ pnpm build:macos
 
 ## Skill 格式
 
-在你的 skill 目录中创建 `skill.md` 文件：
+在你的 skill 目录中创建 `SKILL.md` 文件：
 
 ```markdown
 ---

@@ -1,415 +1,223 @@
-/**
- * uninstall 命令 - 卸载 skills
- */
 import { cac } from 'cac'
 import * as p from '@clack/prompts'
-import { resolve, join } from 'path'
-import { existsSync, rmSync, readdirSync } from 'fs'
-import {
-  getGlobalSkillsDir,
-  ensureGlobalDir,
-} from '../lib/paths.js'
-import {
-  unregisterSkill,
-  getSkill,
-} from '../lib/registry.js'
-import { getGlobalEnvPath, getFirstExistingProjectPath, ENVIRONMENTS, type Environment } from '../lib/environments.js'
-import { success, error, info, warn, verbose } from '../lib/log.js'
-import { setVerboseMode } from '../lib/log.js'
-import { removeSkillHooks, hasSkillHooksInSettings } from '../lib/hooks.js'
-import { isCancel } from '@clack/prompts'
+import { dirname, join, resolve, sep } from 'node:path'
+import { lstatSync, readlinkSync, rmSync, unlinkSync } from 'node:fs'
+import { ensureGlobalDir } from '../lib/paths.js'
+import { readRegistry, writeRegistry, type Installation, type Registry } from '../lib/registry.js'
+import { ENVIRONMENTS, getGlobalEnvPath, parseEnvironments, targetHelp, type InstallTarget } from '../lib/environments.js'
+import { currentUsesLegacy, legacySkillsDir, warnLegacySkills } from '../lib/antigravity.js'
+import { scanInstalledSkills, type SkillLocation } from '../lib/installed-skills.js'
+import { directoryKey, entryIdentity, installScope, realPath, unchanged, updateInstallations } from '../lib/installations.js'
+import { success, info, warn, setVerboseMode } from '../lib/log.js'
+import { getClaudeSettingsPath, removeSkillHooks } from '../lib/hooks.js'
 
-/**
- * 从环境移除 skill
- * @param skillName skill 名称
- * @param env 目标环境
- * @param global 是否全局
- * @param projectDir 项目目录
- */
-export function removeFromEnv(
-  skillName: string,
-  env: Environment,
-  global: boolean = false,
-  projectDir: string = process.cwd()
-): boolean {
-  const envPath = global
-    ? getGlobalEnvPath(env)
-    : getFirstExistingProjectPath(env, projectDir) || resolve(projectDir, '.cursor/skills')
-  const skillPath = resolve(envPath, skillName)
-
-  if (existsSync(skillPath)) {
-    rmSync(skillPath, { recursive: true, force: true })
-    return true
-  }
-  return false
+interface UninstallOptions {
+  global?: boolean
+  local?: boolean
+  env?: string
+  includeShared?: boolean
+  legacyAntigravity?: boolean
+  yes?: boolean
+  json?: boolean
+  verbose?: boolean
 }
 
-/**
- * 扫描全局目录下的 skills
- */
-function scanGlobalSkills(): Map<string, Environment[]> {
-  const skillEnvs = new Map<string, Environment[]>()
-
-  for (const env of Object.keys(ENVIRONMENTS) as Environment[]) {
-    const envPath = ENVIRONMENTS[env].globalPath
-
-    if (existsSync(envPath)) {
-      const dirs = readdirSync(envPath, { withFileTypes: true })
-      for (const dir of dirs) {
-        if (dir.isDirectory() || dir.isSymbolicLink()) {
-          const existing = skillEnvs.get(dir.name) || []
-          if (!existing.includes(env)) {
-            existing.push(env)
-            skillEnvs.set(dir.name, existing)
-          }
-        }
-      }
-    }
-  }
-
-  return skillEnvs
+interface Removal {
+  path: string
+  identity: string
+  record?: Installation
+  remove: InstallTarget[]
+  keep: InstallTarget[]
+  otherScope?: boolean
 }
 
-/**
- * 扫描项目目录下的 skills
- */
-function scanProjectSkills(projectDir: string = process.cwd()): Map<string, Environment[]> {
-  const skillEnvs = new Map<string, Environment[]>()
-
-  for (const env of Object.keys(ENVIRONMENTS) as Environment[]) {
-    const config = ENVIRONMENTS[env]
-    for (const projectPath of config.projectPaths) {
-      const envPath = join(projectDir, projectPath)
-
-      if (existsSync(envPath)) {
-        const dirs = readdirSync(envPath, { withFileTypes: true })
-        for (const dir of dirs) {
-          if (dir.isDirectory() || dir.isSymbolicLink()) {
-            const existing = skillEnvs.get(dir.name) || []
-            if (!existing.includes(env)) {
-              existing.push(env)
-              skillEnvs.set(dir.name, existing)
-            }
-          }
-        }
-      }
-    }
+function isSource(path: string, registry: Registry, locations: SkillLocation[]) {
+  const inside = (source?: string) => source === path || !!source?.startsWith(path + sep)
+  for (const other of locations) {
+    const entry = resolve(other.path)
+    if (directoryKey(dirname(entry)) === dirname(path)) continue
+    if (inside(other.realPath)) return true
+    if (lstatSync(entry).isSymbolicLink() && inside(resolve(dirname(entry), readlinkSync(entry)))) return true
   }
-
-  return skillEnvs
+  if (registry.installations?.some(r => inside(r.source))) return true
+  return Object.values(registry.skills).some(skill => {
+    const source = skill.originPath ?? skill.path
+    return inside(resolve(source)) || inside(realPath(source))
+  })
 }
 
-/**
- * 在磁盘上查找 skill 存在的环境
- */
-function findSkillOnDisk(
-  skillName: string,
-  options: { global?: boolean; local?: boolean },
-  projectDir: string = process.cwd()
-): { envs: Environment[], paths: string[] } {
-  const result: { envs: Environment[], paths: string[] } = { envs: [], paths: [] }
+function planRemoval(
+  name: string, locations: SkillLocation[], registry: Registry, options: UninstallOptions,
+  filter?: InstallTarget[],
+) {
+  const scope = installScope(!!options.global, process.cwd())
+  const actions: Removal[] = []
+  const kept: { path: string; reason: string }[] = []
+  for (const location of locations) {
+    if (!!location.legacy !== !!options.legacyAntigravity) continue
+    const path = join(directoryKey(dirname(resolve(location.path))), name)
+    const preserve = (reason: string) => kept.push({ path, reason })
+    if (location.legacy) {
+      if (currentUsesLegacy(name) || isSource(path, registry, locations) ||
+          locations.some(other => !other.legacy && directoryKey(dirname(other.path)) === dirname(path))) {
+        preserve('The legacy entry is still in use.')
+      } else {
+        actions.push({ path, identity: entryIdentity(path), remove: ['antigravity'], keep: [] })
+      }
+      continue
+    }
 
-  // 扫描全局目录
-  if (!options.local) {
-    for (const env of Object.keys(ENVIRONMENTS) as Environment[]) {
-      const envPath = ENVIRONMENTS[env].globalPath
-      const skillPath = join(envPath, skillName)
-      if (existsSync(skillPath)) {
-        result.envs.push(env)
-        result.paths.push(skillPath)
+    const record = registry.installations?.find(r => r.name === name && r.path === path && r.scope === scope)
+    if (!record) {
+      preserve('No installation record for this scope.')
+      continue
+    }
+    const remove = record.environments.filter(env => !filter || filter.includes(env))
+    if (!remove.length) continue
+    const keep = record.environments.filter(env => !remove.includes(env))
+    if (!remove.every(env => location.availableTo.includes(env)) || !unchanged(record)) {
+      preserve('The installation or its directory has changed.')
+      continue
+    }
+    const otherScope = registry.installations?.some(r => r !== record && r.path === path && r.identity === record.identity)
+    if (!keep.length && !otherScope) {
+      if (dirname(path) === directoryKey(legacySkillsDir) || isSource(path, registry, locations)) {
+        preserve('The entry is a source or is used by another installation.')
+        continue
+      }
+      const shared = location.availableTo.includes('shared') || dirname(path) === realPath(getGlobalEnvPath('shared')) ||
+        location.availableTo.filter(env => Object.hasOwn(ENVIRONMENTS, env)).length > 1
+      if (shared && !options.includeShared) {
+        preserve('Shared directory. Use --include-shared to remove the final managed entry.')
+        continue
       }
     }
+    actions.push({ path, identity: record.identity, record, remove, keep, otherScope })
   }
-
-  // 扫描项目目录
-  if (!options.global) {
-    for (const env of Object.keys(ENVIRONMENTS) as Environment[]) {
-      const config = ENVIRONMENTS[env]
-      for (const projectPath of config.projectPaths) {
-        const envPath = join(projectDir, projectPath)
-        const skillPath = join(envPath, skillName)
-        if (existsSync(skillPath)) {
-          if (!result.envs.includes(env)) {
-            result.envs.push(env)
-            result.paths.push(skillPath)
-          }
-        }
-      }
-    }
-  }
-
-  return result
+  return { actions, kept }
 }
 
-/**
- * 卸载单个 skill
- */
-async function uninstallSkill(
-  skillName: string,
-  options: { global?: boolean; local?: boolean; yes?: boolean; json?: boolean }
-): Promise<boolean> {
-  const isGlobal = options?.global || false
-  const isLocal = options?.local || false
-  const projectDir = process.cwd()
-
-  // 检查 skill 是否在 registry 中
-  const skill = getSkill(skillName)
-  let installedEnvs: string[] = []
-  let foundPaths: string[] = []
-
-  if (skill) {
-    installedEnvs = skill.installedEnvironments || []
-  } else {
-    const scanOptions = { global: isGlobal, local: isLocal }
-    const found = findSkillOnDisk(skillName, scanOptions, projectDir)
-    installedEnvs = found.envs
-    foundPaths = found.paths
-
-    if (found.envs.length === 0) {
-      return false
-    }
-  }
-
+function executeRemoval(name: string, plan: ReturnType<typeof planRemoval>, registry: Registry) {
   const removedPaths: string[] = []
-
-  // 如果 skill 在 registry 中，使用 registry 记录的环境
-  if (skill) {
-    for (const env of installedEnvs) {
-      const removed = removeFromEnv(skillName, env as Environment, isGlobal, projectDir)
-      if (removed) {
-        const envPath = isGlobal
-          ? getGlobalEnvPath(env as Environment)
-          : getFirstExistingProjectPath(env as Environment, projectDir) || resolve(projectDir, '.cursor/skills')
-        removedPaths.push(`${envPath}/${skillName}`)
+  const removedFrom: InstallTarget[] = []
+  let records = (registry.installations ?? []).filter(r => r.name === name)
+  for (const { path, record, identity, remove, keep, otherScope } of plan.actions) {
+    // Confirmation can take time. Revalidate immediately before removal.
+    try {
+      if (realPath(dirname(path)) !== dirname(path) || entryIdentity(path) !== identity) {
+        throw new Error('The entry changed during confirmation.')
       }
-    }
-
-    if (isGlobal) {
-      const globalPath = resolve(getGlobalSkillsDir(), skillName)
-      if (existsSync(globalPath)) {
-        rmSync(globalPath, { recursive: true, force: true })
-        removedPaths.push(globalPath)
-      }
-    }
-
-    unregisterSkill(skillName)
-  } else {
-    for (const path of foundPaths) {
-      if (existsSync(path)) {
-        rmSync(path, { recursive: true, force: true })
+      if (otherScope) {
+        plan.kept.push({ path, reason: 'Still installed in another scope.' })
+      } else if (keep.length) {
+        plan.kept.push({ path, reason: `Still installed for ${keep.join(', ')}.` })
+      } else {
+        if (lstatSync(path).isSymbolicLink()) unlinkSync(path)
+        else rmSync(path, { recursive: true })
         removedPaths.push(path)
       }
+      removedFrom.push(...remove)
+      if (record) {
+        records = records.filter(r => r !== record)
+        if (keep.length) records.push({ ...record, environments: keep })
+      }
+    } catch (err) {
+      plan.kept.push({ path, reason: (err as Error).message })
     }
   }
-
-  return true
+  if (removedFrom.length && plan.actions.some(a => a.record)) {
+    updateInstallations(registry, name, records)
+    const skill = registry.skills[name]
+    if (removedFrom.includes('claude-code') && !records.some(r => r.environments.includes('claude-code')) &&
+        skill?.managedHooksPath === getClaudeSettingsPath()) {
+      removeSkillHooks(name)
+      delete skill.managedHooksPath
+    }
+    writeRegistry(registry)
+  }
+  return { name, removedFrom, removedPaths, kept: plan.kept }
 }
 
-/**
- * 注册 uninstall 命令
- */
 export function registerUninstallCommand(cli: ReturnType<typeof cac>): void {
   cli
-    .command('uninstall [skill]', 'Uninstall a skill')
+    .command('uninstall [skill]', 'Uninstall managed skills in the selected scope')
     .option('-g, --global', 'Uninstall from global directory')
     .option('-l, --local', 'Uninstall from project directory')
+    .option('-e, --env <environments>', targetHelp)
+    .option('--include-shared', 'Allow removal of the final managed entry in a shared directory')
+    .option('--legacy-antigravity', 'Remove only the named legacy Antigravity install (requires --global)')
     .option('-y, --yes', 'Skip confirmation')
     .option('--json', 'Output as JSON')
     .option('--verbose', 'Show detailed logs')
-    .action(
-      async (
-        skillName?: string,
-        options?: { global?: boolean; yes?: boolean; json?: boolean; local?: boolean; verbose?: boolean }
-      ) => {
-        ensureGlobalDir()
+    .action(async (skillName: string | undefined, options: UninstallOptions) => {
+      ensureGlobalDir()
+      if (options.verbose) setVerboseMode(true)
 
-        if (options?.verbose) {
-          setVerboseMode(true)
-        }
-
-        const isGlobal = options?.global || false
-        const isLocal = options?.local || false
-
-        // 如果没有指定 skill 名称，扫描并列出所有 skills 让用户选择
-        if (!skillName) {
-          let skills: Map<string, Environment[]>
-
-          if (isGlobal && !isLocal) {
-            skills = scanGlobalSkills()
-          } else if (isLocal && !isGlobal) {
-            skills = scanProjectSkills()
-          } else {
-            // 默认扫描项目目录
-            skills = scanProjectSkills()
-          }
-
-          if (skills.size === 0) {
-            info('No skills found.')
-            return
-          }
-
-          // 让用户选择要卸载的 skills
-          const choices = Array.from(skills.entries()).map(([name, envs]) => ({
-            value: name,
-            label: name,
-            hint: envs.map((e) => ENVIRONMENTS[e].label).join(', '),
-          }))
-
-          const selected = await p.multiselect({
-            message: 'Select skills to uninstall',
-            options: choices,
-            required: false,
-          })
-
-          if (isCancel(selected) || selected.length === 0) {
-            info('No skills selected.')
-            return
-          }
-
-          // 确认卸载
-          if (!options?.yes) {
-            const shouldUninstall = await p.confirm({
-              message: `Uninstall ${selected.length} skill(s)?`,
-              initialValue: false,
-            })
-
-            if (isCancel(shouldUninstall) || !shouldUninstall) {
-              info('Operation cancelled.')
-              return
-            }
-          }
-
-          // 卸载选中的 skills
-          let count = 0
-          for (const name of selected) {
-            const success = await uninstallSkill(name, { ...options, global: isGlobal, local: isLocal })
-            if (success) {
-              count++
-              // 移除 hooks
-              if (hasSkillHooksInSettings(name)) {
-                removeSkillHooks(name)
-                verbose(`Removed hooks for skill: ${name}`)
-              }
-            }
-          }
-
-          if (options?.json) {
-            console.log(JSON.stringify({
-              success: true,
-              message: `Uninstalled ${count} skill(s)`,
-              skills: selected,
-            }, null, 2))
-            return
-          }
-
-          success(`Uninstalled ${count} skill(s).`)
-          return
-        }
-
-        // 卸载指定的 skill
-        const skill = getSkill(skillName)
-        let installedEnvs: string[] = []
-        let foundPaths: string[] = []
-
-        if (skill) {
-          installedEnvs = skill.installedEnvironments || []
-        } else {
-          const scanOptions = { global: isGlobal, local: isLocal }
-          const found = findSkillOnDisk(skillName, scanOptions)
-          installedEnvs = found.envs
-          foundPaths = found.paths
-
-          if (found.envs.length === 0) {
-            if (options?.json) {
-              console.log(JSON.stringify({
-                success: false,
-                error: `Skill "${skillName}" not found.`,
-              }, null, 2))
-              return
-            }
-            warn(`Skill "${skillName}" not found.`)
-            return
-          }
-        }
-
-        // 确认卸载
-        if (!options?.yes) {
-          const scopeText = isGlobal ? '(global)' : isLocal ? '(project)' : ''
-          const shouldUninstall = await p.confirm({
-            message: `Uninstall "${skillName}" ${scopeText}?`,
-            initialValue: false,
-          })
-
-          if (isCancel(shouldUninstall) || !shouldUninstall) {
-            if (options?.json) {
-              console.log(JSON.stringify({
-                success: false,
-                cancelled: true,
-                message: 'Operation cancelled.',
-              }, null, 2))
-              return
-            }
-            info('Operation cancelled.')
-            return
-          }
-        }
-
-        const projectDir = process.cwd()
-        const removedPaths: string[] = []
-
-        // 如果 skill 在 registry 中，使用 registry 记录的环境
-        if (skill) {
-          for (const env of installedEnvs) {
-            const removed = removeFromEnv(skillName, env as Environment, isGlobal, projectDir)
-            if (removed) {
-              const envPath = isGlobal
-                ? getGlobalEnvPath(env as Environment)
-                : getFirstExistingProjectPath(env as Environment, projectDir) || resolve(projectDir, '.cursor/skills')
-              removedPaths.push(`${envPath}/${skillName}`)
-            }
-          }
-
-          // 如果是全局卸载，也从全局目录删除
-          if (isGlobal) {
-            const globalPath = resolve(getGlobalSkillsDir(), skillName)
-            if (existsSync(globalPath)) {
-              rmSync(globalPath, { recursive: true, force: true })
-              removedPaths.push(globalPath)
-            }
-          }
-
-          // 从注册表移除
-          unregisterSkill(skillName)
-        } else {
-          // 不在 registry 中，直接从找到的路径删除
-          for (const path of foundPaths) {
-            if (existsSync(path)) {
-              rmSync(path, { recursive: true, force: true })
-              removedPaths.push(path)
-            }
-          }
-        }
-
-        // 移除 hooks
-        if (hasSkillHooksInSettings(skillName)) {
-          removeSkillHooks(skillName)
-          verbose(`Removed hooks for skill: ${skillName}`)
-        }
-
-        if (options?.json) {
-          console.log(JSON.stringify({
-            success: true,
-            message: `Uninstalled "${skillName}"`,
-            skill: {
-              name: skillName,
-              removedFrom: installedEnvs,
-              removedPaths,
-            },
-          }, null, 2))
-          return
-        }
-
-        success(`Uninstalled "${skillName}"`)
+      function fail(error: string) {
+        process.exitCode = 1
+        if (options.json) console.log(JSON.stringify({ success: false, error }, null, 2))
+        else warn(error)
       }
-    )
+
+      if (options.global && options.local) return fail('Choose either --global or --local.')
+      const legacy = !!options.legacyAntigravity
+      if (legacy && (!options.global || !skillName || options.env || options.includeShared)) {
+        return fail('Use uninstall <skill> --global --legacy-antigravity to remove only the old installation.')
+      }
+      const filter = options.env === undefined ? undefined : parseEnvironments(options.env)
+      if (filter && !filter.length) return fail('No valid environments specified.')
+
+      const installed = scanInstalledSkills(!!options.global)
+      const registry = readRegistry()
+      const candidates = new Map<string, ReturnType<typeof planRemoval>>()
+      const old: string[] = []
+      for (const [name, locations] of installed) {
+        if (skillName && name !== skillName) continue
+        if (locations.some(item => item.legacy)) old.push(name)
+        const plan = planRemoval(name, locations, registry, options, filter)
+        if (plan.actions.length || (skillName && plan.kept.length)) candidates.set(name, plan)
+      }
+      if (old.length && !legacy) {
+        warnLegacySkills(old)
+        console.warn('Legacy files kept. To remove only an old skill, use uninstall <skill> --global --legacy-antigravity.')
+      }
+      if (!candidates.size) return fail('No matching managed installation. No files removed.')
+      if (skillName && !candidates.get(skillName)!.actions.length) {
+        return fail(candidates.get(skillName)!.kept.map(k => `${k.path}: ${k.reason}`).join('\n'))
+      }
+
+      const selected = skillName ? [skillName] : await p.multiselect({
+        message: 'Select skills to uninstall',
+        options: Array.from(candidates, ([name, plan]) => ({
+          value: name, label: name, hint: plan.actions.map(a => a.path).join(', '),
+        })),
+        required: false,
+      })
+      if (p.isCancel(selected) || !selected.length) return info('No skills selected.')
+
+      if (!options.yes) {
+        const paths = selected.flatMap(name => candidates.get(name)!.actions.map(a => a.path))
+        const confirmed = await p.confirm({
+          message: `Uninstall from ${paths.join(', ')}?`,
+          initialValue: false,
+        })
+        if (p.isCancel(confirmed) || !confirmed) return fail('Operation cancelled.')
+      }
+
+      if (JSON.stringify(readRegistry()) !== JSON.stringify(registry)) {
+        return fail('Installations changed during confirmation. No files removed. Run uninstall again.')
+      }
+      const removed = selected.map(name => executeRemoval(name, candidates.get(name)!, registry))
+      const ok = removed.every(r => r.removedFrom.length > 0)
+      if (!ok) process.exitCode = 1
+      const message = ok ? `Uninstalled ${selected.join(', ')}` : 'Some entries could not be uninstalled.'
+      if (options.json) {
+        const details = skillName ? { skill: removed[0] } : { skills: removed }
+        console.log(JSON.stringify({ success: ok, message, ...details }, null, 2))
+      } else {
+        for (const entry of removed.flatMap(r => r.kept)) warn(`Kept ${entry.path}: ${entry.reason}`)
+        if (ok) success(message)
+        else warn(message)
+      }
+    })
 }

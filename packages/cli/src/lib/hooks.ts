@@ -2,7 +2,7 @@
  * Hooks 管理模块
  * 负责 skill hooks 与 .claude/settings.json 的合并和移除
  */
-import { homedir } from 'os'
+import { claudeConfigDir } from './environments.js'
 import { join, basename } from 'path'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { verbose } from './log.js'
@@ -11,7 +11,7 @@ import { verbose } from './log.js'
  * Claude Code settings.json 路径
  */
 export function getClaudeSettingsPath(): string {
-  return join(homedir(), '.claude', 'settings.json')
+  return join(claudeConfigDir(), 'settings.json')
 }
 
 /**
@@ -83,7 +83,7 @@ function getSkillMarker(skillName: string): string {
  * 检查 command 是否来自指定 skill
  */
 function isCommandFromSkill(command: string, skillName: string): boolean {
-  return command.includes(getSkillMarker(skillName))
+  return command.trimEnd().endsWith(getSkillMarker(skillName))
 }
 
 /**
@@ -360,12 +360,13 @@ export function removeSkillHooks(skillName: string): boolean {
         (hook) => !isCommandFromSkill(hook.command, skillName)
       )
 
+      if (filteredHooks.length === matcher.hooks.length) continue
       if (filteredHooks.length === 0) {
         // 如果没有剩余的 hooks，移除整个 matcher
         matchers.splice(i, 1)
         removed = true
         verbose(`Removed empty matcher for ${hookType}`)
-      } else if (filteredHooks.length !== matcher.hooks.length) {
+      } else {
         // 更新 hooks 列表
         matcher.hooks = filteredHooks
         removed = true
@@ -393,7 +394,7 @@ export function removeSkillHooks(skillName: string): boolean {
 export function hasSkillHooksInSettings(skillName: string): boolean {
   const settings = readClaudeSettings()
 
-  if (!settings.hooks) {
+  if (!settings.hooks || !validateHooksConfig(settings.hooks).valid) {
     return false
   }
 
